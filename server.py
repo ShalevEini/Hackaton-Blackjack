@@ -4,7 +4,7 @@ import time
 import random
 from protocol import *
 
-# ANSI Colors for "fun output"
+# ANSI Colors for fun output
 GREEN = "\033[92m"
 RED = "\033[91m"
 RESET = "\033[0m"
@@ -48,10 +48,19 @@ class BlackijeckyServer:
             except Exception as e:
                 print(f"Broadcast error: {e}")
 
+    def recv_all(self, conn, n):
+        data = b''
+        while len(data) < n:
+            packet = conn.recv(n - len(data))
+            if not packet:
+                return None
+            data += packet
+        return data
+
     def handle_client(self, conn, addr):
         try:
-            # 1. Receive Request
-            data = conn.recv(1024)
+            # Receive Request
+            data = self.recv_all(conn, 38)
             unpacked = Packet.unpack_request(data)
             if not unpacked:
                 print(f"Invalid request from {addr}")
@@ -73,7 +82,7 @@ class BlackijeckyServer:
             # End of session
             print(f"Finished serving {team_name}.")
             
-            # FIX: Wait 1 second before closing to ensure client receives the last packet
+            # Wait 1 second before closing to ensure client receives the last packet
             time.sleep(1.0) 
             conn.close()
 
@@ -108,13 +117,17 @@ class BlackijeckyServer:
         # 2. Player Turn
         while player_sum < 21:
             try:
-                data = conn.recv(1024) 
+                data = self.recv_all(conn, 10)
+                if not data: return "loss"
                 decision = Packet.unpack_client_payload(data)
                 
                 if decision == CMD_HIT:
                     new_card = deck.pop()
                     player_cards.append(new_card)
                     player_sum = self.calculate_sum(player_cards)
+                    if player_sum > 21:
+                        send_card(RESULT_LOSS, new_card)
+                        return "dealer"
                     send_card(RESULT_ACTIVE, new_card)
                 elif decision == CMD_STAND:
                     break
@@ -125,39 +138,33 @@ class BlackijeckyServer:
 
         winner = ""
         
-        # 3. Check Player Bust
-        if player_sum > 21:
-            pkt = Packet.pack_server_payload(RESULT_LOSS, 0, 0)
-            conn.sendall(pkt)
+        # 3. Dealer Turn
+        send_card(RESULT_ACTIVE, dealer_cards[1]) # Reveal hidden
+        dealer_sum = self.calculate_sum(dealer_cards)
+        
+        while dealer_sum < 17:
+            new_card = deck.pop()
+            dealer_cards.append(new_card)
+            dealer_sum = self.calculate_sum(dealer_cards)
+            send_card(RESULT_ACTIVE, new_card)
+        
+        # 4. Determine Winner
+        res_code = 0
+        if dealer_sum > 21:
+            res_code = RESULT_WIN 
+            winner = "win"
+        elif player_sum > dealer_sum:
+            res_code = RESULT_WIN
+            winner = "win"
+        elif dealer_sum > player_sum:
+            res_code = RESULT_LOSS
             winner = "dealer"
         else:
-            # 4. Dealer Turn
-            send_card(RESULT_ACTIVE, dealer_cards[1]) # Reveal hidden
-            dealer_sum = self.calculate_sum(dealer_cards)
+            res_code = RESULT_TIE
+            winner = "tie"
             
-            while dealer_sum < 17:
-                new_card = deck.pop()
-                dealer_cards.append(new_card)
-                dealer_sum = self.calculate_sum(dealer_cards)
-                send_card(RESULT_ACTIVE, new_card)
-            
-            # 5. Determine Winner
-            res_code = 0
-            if dealer_sum > 21:
-                res_code = RESULT_WIN 
-                winner = "win"
-            elif player_sum > dealer_sum:
-                res_code = RESULT_WIN
-                winner = "win"
-            elif dealer_sum > player_sum:
-                res_code = RESULT_LOSS
-                winner = "dealer"
-            else:
-                res_code = RESULT_TIE
-                winner = "tie"
-                
-            pkt = Packet.pack_server_payload(res_code, 0, 0)
-            conn.sendall(pkt)
+        pkt = Packet.pack_server_payload(res_code, 0, 0)
+        conn.sendall(pkt)
 
         return winner
 

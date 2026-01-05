@@ -13,7 +13,7 @@ RANKS = ["?", "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
 
 class BlackijeckyClient:
     def __init__(self):
-        self.team_name = "Team_Joker" 
+        self.team_name = "Team_Bros" 
         
     def start(self):
         print("Client started, listening for offer requests...") 
@@ -21,7 +21,6 @@ class BlackijeckyClient:
         # 1. Listen for UDP Offer
         udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         
-        # FIX 1: Use SO_REUSEADDR for Windows compatibility instead of SO_REUSEPORT
         udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         
         udp_socket.bind(('', UDP_PORT))
@@ -72,7 +71,7 @@ class BlackijeckyClient:
         except Exception as e:
             print(f"Connection error: {e}")
 
-    # FIX 2: Helper to handle TCP stream fragmentation
+    # Helper to handle TCP stream fragmentation
     def recv_all(self, sock, n):
         data = b''
         while len(data) < n:
@@ -90,15 +89,53 @@ class BlackijeckyClient:
         cards_received_count = 0
         
         while True:
-            # FIX 2: Read exactly 9 bytes (Header + Payload size) to avoid merging packets
+            # Read exactly 9 bytes (Header + Payload size) to avoid merging packets
             # 4 (cookie) + 1 (type) + 1 (result) + 2 (rank) + 1 (suit) = 9 bytes
             data = self.recv_all(sock, 9)
             
             if not data: break
             
-            result, rank, suit = Packet.unpack_server_payload(data)
-            
-            # Handle Game Over signals
+            try:
+                result, rank, suit = Packet.unpack_server_payload(data)
+            except:
+                break
+
+            # It is a card or just a status update
+            if rank != 0:
+                card_str = f"{RANKS[rank]}{SUITS[suit]}"
+                cards_received_count += 1
+                
+                if my_turn:
+                    if cards_received_count <= 2:
+                        player_cards.append(card_str)
+                        print(f"You received: {card_str}")
+                    elif cards_received_count == 3:
+                        dealer_cards.append(card_str)
+                        print(f"Dealer received: {card_str}")
+                        
+                        # After initial deal (2 player, 1 dealer), we must decide
+                        if result == RESULT_ACTIVE:
+                            decision = self.make_decision(player_cards)
+                            if decision == "hit":
+                                sock.sendall(Packet.pack_client_payload(CMD_HIT))
+                            else:
+                                sock.sendall(Packet.pack_client_payload(CMD_STAND))
+                                my_turn = False # We passed turn to dealer
+                    else:
+                        player_cards.append(card_str)
+                        print(f"You received: {card_str}")
+                        if result == RESULT_ACTIVE:
+                            decision = self.make_decision(player_cards)
+                            if decision == "hit":
+                                sock.sendall(Packet.pack_client_payload(CMD_HIT))
+                            else:
+                                sock.sendall(Packet.pack_client_payload(CMD_STAND))
+                                my_turn = False
+                else:
+                    # Dealer's turn, we are just watching cards come in
+                    dealer_cards.append(card_str)
+                    print(f"Dealer drew: {card_str}")
+
             if result != RESULT_ACTIVE:
                 if result == RESULT_WIN:
                     print(f"{YELLOW}Result: You Won!{RESET}")
@@ -109,41 +146,6 @@ class BlackijeckyClient:
                 elif result == RESULT_TIE:
                     print(f"{YELLOW}Result: Tie!{RESET}")
                     return "tie"
-
-            # It is a card or just a status update
-            card_str = f"{RANKS[rank]}{SUITS[suit]}"
-            cards_received_count += 1
-            
-            if my_turn:
-                if cards_received_count <= 2:
-                    player_cards.append(card_str)
-                    print(f"You received: {card_str}")
-                elif cards_received_count == 3:
-                    dealer_cards.append(card_str)
-                    print(f"Dealer received: {card_str}")
-                    
-                    # After initial deal (2 player, 1 dealer), we must decide
-                    decision = self.make_decision(player_cards)
-                    if decision == "hit":
-                        sock.sendall(Packet.pack_client_payload(CMD_HIT))
-                    else:
-                        sock.sendall(Packet.pack_client_payload(CMD_STAND))
-                        my_turn = False # We passed turn to dealer
-                else:
-                    # We are in Hit loop (Card 4, 5, etc.)
-                    player_cards.append(card_str)
-                    print(f"You received: {card_str}")
-                    # Decision again
-                    decision = self.make_decision(player_cards)
-                    if decision == "hit":
-                        sock.sendall(Packet.pack_client_payload(CMD_HIT))
-                    else:
-                        sock.sendall(Packet.pack_client_payload(CMD_STAND))
-                        my_turn = False
-            else:
-                # Dealer's turn, we are just watching cards come in
-                dealer_cards.append(card_str)
-                print(f"Dealer drew: {card_str}")
 
     def make_decision(self, cards):
         print(f"Your hand: {', '.join(cards)}")

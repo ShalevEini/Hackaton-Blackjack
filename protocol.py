@@ -1,7 +1,7 @@
 import struct
 
 # Network Constants
-UDP_PORT = 13122        # [cite: 114]
+UDP_PORT = 13122          # [cite: 114]
 MAGIC_COOKIE = 0xabcddcba # [cite: 87]
 MSG_TYPE_OFFER = 0x2      # [cite: 88]
 MSG_TYPE_REQUEST = 0x3    # [cite: 93]
