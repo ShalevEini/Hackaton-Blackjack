@@ -15,24 +15,29 @@ class BlackijeckyServer:
         self.tcp_port = 0 # Will be assigned by OS
         self.server_name = "Team_Dealer_King"
         self.running = True
-        
+
         # Setup TCP Socket
         self.tcp_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.tcp_socket.bind(('', 0)) # Bind to ephemeral port
         self.tcp_port = self.tcp_socket.getsockname()[1]
         self.tcp_socket.listen(5)
-        
-        print(f"{GREEN}Server started, listening on IP address {self.get_local_ip()}{RESET}")
+
+        print(f"{GREEN}Server started, listening on IP address {self.get_local_ip()}:{self.tcp_port}{RESET}")
 
     def get_local_ip(self):
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
+            host = socket.gethostname()
+            ip = socket.gethostbyname(host)
+            if ip.startswith("127."):
+                # Fallback: bind trick without external IP
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.bind(("", 0))
+                ip = socket.gethostbyname(host)
+                s.close()
             return ip
         except:
             return "127.0.0.1"
+
 
     def broadcast_offers(self):
         """Sends UDP offers every 1 second"""
@@ -72,23 +77,34 @@ class BlackijeckyServer:
 
             wins = 0
             draws = 0
-            
+
             for i in range(num_rounds):
-                # Run a single round
                 result = self.play_round(conn, i+1)
-                if result == "win": wins += 1
-                elif result == "tie": draws += 1
-            
-            # End of session
+                if result == "win":
+                    wins += 1
+                elif result == "tie":
+                    draws += 1
+
             print(f"Finished serving {team_name}.")
-            
-            # Wait 1 second before closing to ensure client receives the last packet
-            time.sleep(1.0) 
+
+            time.sleep(1.0)
             conn.close()
+
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError) as e:
+            # Client disconnected abruptly (Ctrl+C, crash, etc.)
+            print(f"Client {addr} disconnected abruptly.")
+            try:
+                conn.close()
+            except:
+                pass
 
         except Exception as e:
             print(f"Error handling client {addr}: {e}")
-            conn.close()
+            try:
+                conn.close()
+            except:
+                pass
+
 
     def get_card_value(self, rank):
         if rank == 1: return 11 # Ace
@@ -113,6 +129,7 @@ class BlackijeckyServer:
         send_card(RESULT_ACTIVE, dealer_cards[0]) # Dealer visible card
         
         player_sum = self.calculate_sum(player_cards)
+        print(f"[DEBUG] Player sum after deal: {player_sum}")
         
         # 2. Player Turn
         while player_sum < 21:
@@ -125,6 +142,7 @@ class BlackijeckyServer:
                     new_card = deck.pop()
                     player_cards.append(new_card)
                     player_sum = self.calculate_sum(player_cards)
+                    print(f"[DEBUG] Player drew {new_card}, sum now: {player_sum}")
                     if player_sum > 21:
                         send_card(RESULT_LOSS, new_card)
                         return "dealer"
@@ -170,16 +188,10 @@ class BlackijeckyServer:
 
     def calculate_sum(self, cards):
         total = 0
-        aces = 0
         for r, s in cards:
-            val = self.get_card_value(r)
-            total += val
-            if r == 1: aces += 1
-            
-        while total > 21 and aces > 0:
-            total -= 10
-            aces -= 1
+            total += self.get_card_value(r)  # Ace is always 11
         return total
+
 
     def start(self):
         t_broadcast = threading.Thread(target=self.broadcast_offers, daemon=True)
