@@ -15,6 +15,8 @@ RESULT_ACTIVE = 0x0     # [cite: 101]
 
 CMD_HIT = b"Hittt"      # [cite: 100] - Explicitly "Hittt" (5 chars)
 CMD_STAND = b"Stand"    # [cite: 100]
+CMD_SPLIT = b"Split"    # 5 bytes, fits the protocol decision field
+
 
 class Packet:
     @staticmethod

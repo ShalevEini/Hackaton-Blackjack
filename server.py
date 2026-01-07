@@ -13,7 +13,7 @@ CYAN = "\033[96m"
 class BlackijeckyServer:
     def __init__(self):
         self.tcp_port = 0 # Will be assigned by OS
-        self.server_name = "Team_Dealer_King"
+        self.server_name = "Team_Dealer_King [SPLIT]"
         self.running = True
 
         # Setup TCP Socket
@@ -114,77 +114,157 @@ class BlackijeckyServer:
     def play_round(self, conn, round_num):
         deck = [(r, s) for r in range(1, 14) for s in range(4)]
         random.shuffle(deck)
-        
-        player_cards = [deck.pop(), deck.pop()]
-        dealer_cards = [deck.pop(), deck.pop()]
-        
-        def send_card(result_status, card_tuple):
-            # card_tuple is (rank, suit)
-            pkt = Packet.pack_server_payload(result_status, card_tuple[0], card_tuple[1])
+
+        # Deal initial cards
+        player_card1 = deck.pop()
+        player_card2 = deck.pop()
+        dealer_cards = [deck.pop(), deck.pop()]  # up + hidden
+
+        split_done = False
+        hands = [[player_card1, player_card2]]
+        hand_done = [False]
+        active_hand = 0
+
+        def send_player_card(hand_id, card_tuple, status=RESULT_ACTIVE):
+            rank, suit = card_tuple
+            suit_encoded = suit
+            if split_done:
+                suit_encoded = suit | (hand_id << 2)  # hand 0 => 0..3, hand 1 => 4..7
+            pkt = Packet.pack_server_payload(status, rank, suit_encoded)
             conn.sendall(pkt)
 
-        # 1. Initial Deal
-        send_card(RESULT_ACTIVE, player_cards[0]) 
-        send_card(RESULT_ACTIVE, player_cards[1])
-        send_card(RESULT_ACTIVE, dealer_cards[0]) # Dealer visible card
-        
-        player_sum = self.calculate_sum(player_cards)
-        print(f"[DEBUG] Player sum after deal: {player_sum}")
-        
-        # 2. Player Turn
-        while player_sum < 21:
-            try:
-                data = self.recv_all(conn, 10)
-                if not data: return "loss"
-                decision = Packet.unpack_client_payload(data)
-                
-                if decision == CMD_HIT:
-                    new_card = deck.pop()
-                    player_cards.append(new_card)
-                    player_sum = self.calculate_sum(player_cards)
-                    print(f"[DEBUG] Player drew {new_card}, sum now: {player_sum}")
-                    if player_sum > 21:
-                        send_card(RESULT_LOSS, new_card)
-                        return "dealer"
-                    send_card(RESULT_ACTIVE, new_card)
-                elif decision == CMD_STAND:
-                    break
-                else:
-                    break # Invalid input
-            except:
+        def send_dealer_card(card_tuple, status=RESULT_ACTIVE):
+            rank, suit = card_tuple
+            pkt = Packet.pack_server_payload(status, rank, suit)
+            conn.sendall(pkt)
+
+        # 1) Initial Deal
+        send_player_card(0, player_card1)
+        send_player_card(0, player_card2)
+        send_dealer_card(dealer_cards[0])  # visible
+
+        # 2) Player Phase (supports split + two hands)
+        while True:
+            # Move to next active hand
+            while active_hand < len(hands) and hand_done[active_hand]:
+                active_hand += 1
+
+            if active_hand >= len(hands):
+                break  # all hands done
+
+            # If we're in split and the current hand has only 1 card, give it its 2nd card automatically
+            if split_done and len(hands[active_hand]) == 1:
+                c = deck.pop()
+                hands[active_hand].append(c)
+                send_player_card(active_hand, c)
+                continue
+
+            current_sum = self.calculate_sum(hands[active_hand])
+
+            # Auto-finish if bust or 21 (no need to wait for a decision)
+            if current_sum >= 21:
+                hand_done[active_hand] = True
+                continue
+
+            # Receive decision
+            data = self.recv_all(conn, 10)
+            if not data:
                 return "loss"
 
-        winner = ""
-        
-        # 3. Dealer Turn
-        send_card(RESULT_ACTIVE, dealer_cards[1]) # Reveal hidden
+            decision = Packet.unpack_client_payload(data)
+
+            # SPLIT: only allowed before split, only with exactly 2 cards, same rank
+            if (decision == CMD_SPLIT and (not split_done)
+                    and len(hands[active_hand]) == 2
+                    and hands[active_hand][0][0] == hands[active_hand][1][0]):
+                split_done = True
+                a, b = hands[active_hand][0], hands[active_hand][1]
+                hands = [[a], [b]]
+                hand_done = [False, False]
+                active_hand = 0
+
+                # Give 2nd card to hand 0 immediately (hand 1 will get its 2nd card by the auto logic above)
+                c = deck.pop()
+                hands[0].append(c)
+                send_player_card(0, c)
+                continue
+
+            if decision == CMD_HIT:
+                c = deck.pop()
+                hands[active_hand].append(c)
+                new_sum = self.calculate_sum(hands[active_hand])
+
+                if new_sum > 21:
+                    # Send bust card as LOSS immediately (nice UX)
+                    send_player_card(active_hand, c, status=RESULT_LOSS)
+                    hand_done[active_hand] = True
+                    continue
+
+                send_player_card(active_hand, c, status=RESULT_ACTIVE)
+                continue
+
+            # Treat anything else as STAND
+            hand_done[active_hand] = True
+            active_hand += 1
+
+        # ---------------------------------------------------------
+        # FIX (per assignment): If ALL player hands are bust -> end now.
+        # Dealer must NOT draw / reveal in this case.
+        # ---------------------------------------------------------
+        def is_bust(hand):
+            return self.calculate_sum(hand) > 21
+
+        all_bust = all(is_bust(h) for h in hands)
+
+        if all_bust:
+            if not split_done:
+                # Single hand: send final result and end
+                pkt = Packet.pack_server_payload(RESULT_LOSS, 0, 0)
+                conn.sendall(pkt)
+            else:
+                # Split: send per-hand final results and end
+                for hid in range(len(hands)):
+                    pkt = Packet.pack_server_payload(RESULT_LOSS, 0, (hid << 2))
+                    conn.sendall(pkt)
+            return "done"
+
+        # 3) Dealer Turn (only if at least one hand did NOT bust)
+        send_dealer_card(dealer_cards[1])  # reveal hidden
         dealer_sum = self.calculate_sum(dealer_cards)
-        
+
         while dealer_sum < 17:
             new_card = deck.pop()
             dealer_cards.append(new_card)
             dealer_sum = self.calculate_sum(dealer_cards)
-            send_card(RESULT_ACTIVE, new_card)
-        
-        # 4. Determine Winner
-        res_code = 0
-        if dealer_sum > 21:
-            res_code = RESULT_WIN 
-            winner = "win"
-        elif player_sum > dealer_sum:
-            res_code = RESULT_WIN
-            winner = "win"
-        elif dealer_sum > player_sum:
-            res_code = RESULT_LOSS
-            winner = "dealer"
-        else:
-            res_code = RESULT_TIE
-            winner = "tie"
-            
-        pkt = Packet.pack_server_payload(res_code, 0, 0)
-        conn.sendall(pkt)
+            send_dealer_card(new_card)
 
-        return winner
+        # 4) Determine results per hand
+        def hand_result(hand_sum):
+            if hand_sum > 21:
+                return RESULT_LOSS
+            if dealer_sum > 21:
+                return RESULT_WIN
+            if hand_sum > dealer_sum:
+                return RESULT_WIN
+            if hand_sum < dealer_sum:
+                return RESULT_LOSS
+            return RESULT_TIE
+
+        results = [hand_result(self.calculate_sum(h)) for h in hands]
+
+        # 5) Send results
+        if not split_done:
+            pkt = Packet.pack_server_payload(results[0], 0, 0)
+            conn.sendall(pkt)
+        else:
+            for hid, res_code in enumerate(results):
+                pkt = Packet.pack_server_payload(res_code, 0, (hid << 2))
+                conn.sendall(pkt)
+
+        return "done"
+
+
+
 
     def calculate_sum(self, cards):
         total = 0
